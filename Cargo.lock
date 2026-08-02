@@ -45,9 +45,9 @@ dependencies = [
 
 [[package]]
 name = "led-ring"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66e7513ce05e7b8492f243568813011f12d725b7046e92e0072a94174f3da6ab"
+checksum = "9989ecf7460df013e1e0e89969f86d4ab5161e22e8fd82c5451a2989c2d9355f"
 dependencies = [
  "serde",
 ]
