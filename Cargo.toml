@@ -13,7 +13,7 @@ bitflags = "2.6"
 heapless = { version = "0.9.3", features = ["serde"] }
 serde = { version = "1", default-features = false, features = ["derive"] }
 postcard = { version = "1.1.1", default-features = false }
-led-ring = "0.1.1"
+led-ring = "0.1.2"
 
 [features]
 default = []
