@@ -153,12 +153,22 @@ impl<const B: usize, const E: usize> PresetStateStore<B, E> {
     }
 }
 
-// --- EEPROM persistence (AT24CS01: 128 bytes) ---
+// --- EEPROM persistence ---
+//
+// The layout depends on the buffer size, which is the space available in the EEPROM:
+// - all presets fit: "full" layout
+// - otherwise: "partial" layout with as many presets as fit
+//
+// Both layouts have their own magic. The firmware also uses it to tell a small EEPROM with
+// 1-byte word addresses (AT24CS01) from a large one with 2-byte word addresses (AT24CS32).
 
-/// EEPROM magic encodes format version in the low nibble: 0xE0 | version.
+/// The magic encodes the format version in the low nibble.
 /// Bump EEPROM_VERSION when PresetState layout changes (field count, order, size).
 const EEPROM_VERSION: u8 = 2;
-const EEPROM_MAGIC: u8 = 0xE0 | EEPROM_VERSION;
+/// First byte of the partial layout.
+pub const EEPROM_MAGIC_PARTIAL: u8 = 0xE0 | EEPROM_VERSION;
+/// First byte of the full layout.
+pub const EEPROM_MAGIC_FULL: u8 = 0xD0 | EEPROM_VERSION;
 const EEPROM_HEADER_SIZE: usize = 2; // magic + active_preset
 
 /// Compute the serialized size of a single PresetState<B, E>.
@@ -167,9 +177,9 @@ const fn preset_state_size(b: usize, e: usize) -> usize {
     b * 2 + e
 }
 
-/// Maximum presets that fit in 128 bytes for the default configuration.
-pub const EEPROM_MAX_PRESETS: usize =
-    (128 - EEPROM_HEADER_SIZE) / preset_state_size(MAX_BUTTONS, MAX_ENCODERS); // = 9
+/// Buffer size for the state of all presets in the default configuration (450 bytes).
+pub const EEPROM_SIZE_FULL: usize =
+    EEPROM_HEADER_SIZE + MAX_PRESETS * preset_state_size(MAX_BUTTONS, MAX_ENCODERS);
 
 impl<const B: usize, const E: usize> PresetState<B, E> {
     /// Serialized byte size for this configuration.
@@ -205,48 +215,53 @@ impl<const B: usize, const E: usize> PresetState<B, E> {
 }
 
 impl<const B: usize, const E: usize> PresetStateStore<B, E> {
-    /// Maximum presets that fit in 128 bytes for this configuration.
-    pub const EEPROM_MAX_PRESETS: usize = (128 - EEPROM_HEADER_SIZE) / preset_state_size(B, E);
-
-    /// Return a cleared EEPROM buffer (for writing after preset upload).
-    pub fn cleared_eeprom() -> [u8; 128] {
-        let mut buf = [0u8; 128];
-        Self::new().to_eeprom(&mut buf);
-        buf
-    }
-
-    /// Serialize entire store to EEPROM buffer (128 bytes).
-    /// Layout: [magic][active_preset][state0..stateN]
-    pub fn to_eeprom(&self, buf: &mut [u8; 128]) {
-        buf.fill(0xFF);
-        buf[0] = EEPROM_MAGIC;
-        buf[1] = self.active;
-        let state_size = PresetState::<B, E>::SIZE;
-        let max_presets = Self::EEPROM_MAX_PRESETS;
-        for i in 0..max_presets {
-            let offset = EEPROM_HEADER_SIZE + i * state_size;
-            if offset + state_size > 128 {
-                break;
-            }
-            self.states[i].to_bytes(&mut buf[offset..offset + state_size]);
+    /// Number of presets that fit into `size` bytes.
+    pub const fn eeprom_presets(size: usize) -> usize {
+        let fit = size.saturating_sub(EEPROM_HEADER_SIZE) / preset_state_size(B, E);
+        if fit < MAX_PRESETS {
+            fit
+        } else {
+            MAX_PRESETS
         }
     }
 
-    /// Deserialize from EEPROM buffer. Returns None if magic/version doesn't match.
-    pub fn from_eeprom(buf: &[u8; 128]) -> Option<Self> {
-        if buf[0] != EEPROM_MAGIC {
+    const fn eeprom_magic(size: usize) -> u8 {
+        if Self::eeprom_presets(size) == MAX_PRESETS {
+            EEPROM_MAGIC_FULL
+        } else {
+            EEPROM_MAGIC_PARTIAL
+        }
+    }
+
+    /// Serialize as many presets as fit into the buffer.
+    /// Layout: [magic][active_preset][state0..stateN], unused bytes are 0xFF.
+    pub fn to_eeprom(&self, buf: &mut [u8]) {
+        buf.fill(0xFF);
+        if buf.len() < EEPROM_HEADER_SIZE {
+            return;
+        }
+        buf[0] = Self::eeprom_magic(buf.len());
+        buf[1] = self.active;
+        let slots = buf[EEPROM_HEADER_SIZE..].chunks_exact_mut(PresetState::<B, E>::SIZE);
+        for (state, slot) in self.states.iter().zip(slots) {
+            state.to_bytes(slot);
+        }
+    }
+
+    /// Deserialize from a buffer of the same size as it was written with.
+    /// Returns None if the magic, the version or the active preset is not valid.
+    pub fn from_eeprom(buf: &[u8]) -> Option<Self> {
+        if buf.len() < EEPROM_HEADER_SIZE
+            || buf[0] != Self::eeprom_magic(buf.len())
+            || buf[1] as usize >= MAX_PRESETS
+        {
             return None;
         }
         let mut store = Self::new();
         store.active = buf[1];
-        let state_size = PresetState::<B, E>::SIZE;
-        let max_presets = Self::EEPROM_MAX_PRESETS;
-        for i in 0..max_presets {
-            let offset = EEPROM_HEADER_SIZE + i * state_size;
-            if offset + state_size > 128 {
-                break;
-            }
-            store.states[i] = PresetState::from_bytes(&buf[offset..offset + state_size]);
+        let slots = buf[EEPROM_HEADER_SIZE..].chunks_exact(PresetState::<B, E>::SIZE);
+        for (state, slot) in store.states.iter_mut().zip(slots) {
+            *state = PresetState::from_bytes(slot);
         }
         Some(store)
     }
@@ -395,6 +410,68 @@ mod tests {
         assert_eq!(restored.states[0].encoder_values[0], 100);
         assert_eq!(restored.states[0].encoder_values[1], 42);
         assert!(restored.states[1].button_active[5]);
+    }
+
+    fn numbered_store() -> PresetStateStore {
+        let mut store: PresetStateStore = PresetStateStore::new();
+        for (i, state) in store.states.iter_mut().enumerate() {
+            state.button_active[i % MAX_BUTTONS] = true;
+            state.cycle_index[0] = i as u8;
+            state.encoder_values[1] = 100 + i as u8;
+        }
+        store
+    }
+
+    #[test]
+    fn eeprom_full_size_keeps_all_presets() {
+        let mut store = numbered_store();
+        store.active = 31;
+        let mut buf = [0u8; EEPROM_SIZE_FULL];
+        store.to_eeprom(&mut buf);
+
+        assert_eq!(EEPROM_SIZE_FULL, 450);
+        assert_eq!(buf[0], EEPROM_MAGIC_FULL);
+        let restored: PresetStateStore = PresetStateStore::from_eeprom(&buf).unwrap();
+        assert_eq!(restored.active_index(), 31);
+        for (a, b) in restored.states.iter().zip(store.states.iter()) {
+            assert_eq!(a.button_active, b.button_active);
+            assert_eq!(a.cycle_index, b.cycle_index);
+            assert_eq!(a.encoder_values, b.encoder_values);
+        }
+    }
+
+    #[test]
+    fn eeprom_128_bytes_keep_first_nine_presets() {
+        let store = numbered_store();
+        let mut buf = [0u8; 128];
+        store.to_eeprom(&mut buf);
+
+        // Same layout as before, so that existing boards keep their state
+        assert_eq!(buf[0], 0xE2);
+        let restored: PresetStateStore = PresetStateStore::from_eeprom(&buf).unwrap();
+        assert_eq!(
+            PresetStateStore::<MAX_BUTTONS, MAX_ENCODERS>::eeprom_presets(128),
+            9
+        );
+        assert_eq!(restored.states[8].cycle_index[0], 8);
+        assert_eq!(restored.states[9].cycle_index[0], 0);
+    }
+
+    #[test]
+    fn eeprom_layouts_are_not_mixed_up() {
+        let store = numbered_store();
+        let mut full = [0u8; EEPROM_SIZE_FULL];
+        store.to_eeprom(&mut full);
+        assert!(PresetStateStore::<MAX_BUTTONS, MAX_ENCODERS>::from_eeprom(&full[..128]).is_none());
+    }
+
+    #[test]
+    fn eeprom_invalid_active_preset_returns_none() {
+        let mut buf = [0u8; 128];
+        numbered_store().to_eeprom(&mut buf);
+        buf[1] = 32;
+        assert!(PresetStateStore::<MAX_BUTTONS, MAX_ENCODERS>::from_eeprom(&buf).is_none());
+        assert!(PresetStateStore::<MAX_BUTTONS, MAX_ENCODERS>::from_eeprom(&[]).is_none());
     }
 
     #[test]
