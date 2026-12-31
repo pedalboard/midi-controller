@@ -153,13 +153,14 @@ pub fn process_button<const B: usize, const E: usize, const A: usize>(
                 );
             }
             ButtonMode::RadioGroup(group) => {
-                for j in 0..B {
-                    if j != btn_idx {
-                        if let Some(other) = preset.buttons.get(j) {
-                            if other.mode == ButtonMode::RadioGroup(*group) {
-                                state.button_active[j] = false;
-                            }
-                        }
+                for (j, (other, active)) in preset
+                    .buttons
+                    .iter()
+                    .zip(state.button_active.iter_mut())
+                    .enumerate()
+                {
+                    if j != btn_idx && other.mode == ButtonMode::RadioGroup(*group) {
+                        *active = false;
                     }
                 }
                 state.button_active[btn_idx] = true;
