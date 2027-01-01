@@ -408,6 +408,14 @@ impl Default for EncoderConfig {
     }
 }
 
+impl EncoderConfig {
+    /// False for the placeholder that stands for an encoder missing in the preset.
+    /// It must not send anything: controller 0 is Bank Select.
+    pub fn is_set(&self) -> bool {
+        !(self.label.is_empty() && matches!(self.action, EncoderAction::Cc { cc: 0, .. }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EncoderAction {
     Cc {
@@ -435,6 +443,14 @@ pub struct AnalogConfig {
     pub channel: u8,
     pub min: u8,
     pub max: u8,
+}
+
+impl AnalogConfig {
+    /// False for the placeholder that stands for a pedal missing in the preset
+    /// (channel 0) and for channels that don't exist.
+    pub fn is_set(&self) -> bool {
+        (1..=16).contains(&self.channel) && !(self.label.is_empty() && self.cc == 0)
+    }
 }
 
 // --- LED ---

@@ -67,14 +67,14 @@ pub enum EncoderDirection {
 }
 
 /// Generate a CC message for an encoder pulse. `current_value` is updated in place.
-/// Returns None if the encoder has no action configured or uses PresetScroll.
+/// Returns None if the encoder isn't set up or uses PresetScroll.
 pub fn encoder_cc<const B: usize, const E: usize, const A: usize>(
     preset: &Preset<B, E, A>,
     encoder_idx: usize,
     direction: EncoderDirection,
     current_value: &mut u8,
 ) -> Option<MidiMessage> {
-    let enc = preset.encoders.get(encoder_idx)?;
+    let enc = preset.encoders.get(encoder_idx).filter(|e| e.is_set())?;
     match &enc.action {
         EncoderAction::Cc {
             cc,
@@ -106,6 +106,7 @@ pub fn encoder_cc<const B: usize, const E: usize, const A: usize>(
 }
 
 /// Generate a CC message for an analog input. `raw` is the ADC reading (0-4095).
+/// Returns None if the input isn't set up.
 pub fn analog_cc<const B: usize, const E: usize, const A: usize>(
     preset: &Preset<B, E, A>,
     analog_idx: usize,
@@ -113,7 +114,7 @@ pub fn analog_cc<const B: usize, const E: usize, const A: usize>(
     adc_min: u16,
     adc_max: u16,
 ) -> Option<MidiMessage> {
-    let cfg = preset.analog.get(analog_idx)?;
+    let cfg = preset.analog.get(analog_idx).filter(|a| a.is_set())?;
     let range = cfg.max - cfg.min;
     // Clamp raw to calibrated range and normalize
     let clamped = raw.clamp(adc_min, adc_max);

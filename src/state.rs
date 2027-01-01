@@ -139,6 +139,9 @@ impl<const B: usize, const E: usize> PresetStateStore<B, E> {
 
         // Recall encoder values
         for (i, enc) in preset.encoders.iter().enumerate() {
+            if !enc.is_set() {
+                continue;
+            }
             if let EncoderAction::Cc { cc, channel, .. } = &enc.action {
                 recall
                     .push(MidiMessage::new(
