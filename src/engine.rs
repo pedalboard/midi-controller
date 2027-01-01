@@ -210,7 +210,7 @@ pub fn process_encoder<const B: usize, const E: usize, const A: usize>(
     steps: u8,
 ) -> EngineResult {
     let mut result = EngineResult::new();
-    let Some(enc) = preset.encoders.get(enc_idx) else {
+    let Some(enc) = preset.encoders.get(enc_idx).filter(|e| e.is_set()) else {
         return result;
     };
 

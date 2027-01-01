@@ -1338,6 +1338,98 @@ mod tests {
         assert!(has_midi_msg(&result, [0xB0, 7, 55]));
     }
 
+    // --- Controls that aren't set up must not send anything ---
+
+    /// Preset 0 has no encoders, only the placeholders the CLI creates.
+    /// Of the pedals, only the second one is set up.
+    fn make_unset_config() -> Config {
+        let mut config = make_two_preset_config();
+        for preset in config.presets.iter_mut() {
+            preset.encoders.clear();
+            preset.encoders.push(EncoderConfig::default()).unwrap();
+            preset.encoders.push(EncoderConfig::default()).unwrap();
+            preset.analog.clear();
+            for (label, cc, channel, max) in [("", 0, 0, 0), ("Volume", 7, 1, 127)] {
+                let label = Label::try_from(label).unwrap();
+                let analog = AnalogConfig {
+                    label,
+                    cc,
+                    channel,
+                    min: 0,
+                    max,
+                };
+                preset.analog.push(analog).unwrap();
+            }
+        }
+        config
+    }
+
+    #[test]
+    fn unset_encoder_does_nothing() {
+        let config = make_unset_config();
+        let mut ctrl = Controller::new();
+        for index in 0..2 {
+            let turn = Event::EncoderTurn {
+                index,
+                clockwise: true,
+            };
+            let result = ctrl.process(turn, 0, &config);
+            assert!(result.midi.is_empty());
+            assert!(result.display.is_empty());
+        }
+        assert_eq!(ctrl.encoder_values(), [0, 0]);
+    }
+
+    #[test]
+    fn unset_encoder_is_not_recalled_on_preset_switch() {
+        let config = make_unset_config();
+        let mut ctrl = Controller::new();
+        let bank_select =
+            |step: &ActionStep| matches!(step, ActionStep::Send(m) if m.data[..2] == [0xB0, 0]);
+        for index in [1, 0] {
+            let result = ctrl.select_preset(index, &config);
+            assert!(result.preset_changed);
+            assert!(!result.midi.iter().any(bank_select));
+        }
+    }
+
+    #[test]
+    fn named_encoder_may_use_controller_0() {
+        let mut config = make_unset_config();
+        config.presets[0].encoders[0].label = Label::try_from("Bank").unwrap();
+        let turn = Event::EncoderTurn {
+            index: 0,
+            clockwise: true,
+        };
+        let result = Controller::new().process(turn, 0, &config);
+        assert!(has_midi_msg(&result, [0xB0, 0, 1]));
+    }
+
+    #[test]
+    fn unset_pedal_does_nothing() {
+        let config = make_unset_config();
+        let mut ctrl = Controller::new();
+        let result = ctrl.process(
+            Event::Analog {
+                index: 0,
+                raw: 2000,
+            },
+            0,
+            &config,
+        );
+        assert!(result.midi.is_empty());
+        assert!(result.display.is_empty());
+        let result = ctrl.process(
+            Event::Analog {
+                index: 1,
+                raw: 4095,
+            },
+            0,
+            &config,
+        );
+        assert!(has_midi_msg(&result, [0xB0, 7, 127]));
+    }
+
     // --- Test 10: Tap tempo via Action::TapTempo ---
 
     #[test]
